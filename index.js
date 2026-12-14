@@ -1,5 +1,4 @@
 
-var convCtx;
 var font        = "Source Code Pro";
 var fontUrl     =
 "https://robot.scheffers.net/s/font/saira/saira-v5-latin-regular.ttf";
@@ -36,8 +35,6 @@ var storageKey  = null;
 
 function loaded() {
 	gridElem = document.getElementById("canvas");
-	convCtx = document.getElementById("converter").getContext("2d");
-	convCtx.textAlign = "left";
 	
 	// Importing.
 	document.getElementById("font_name").onchange = (event) => {
@@ -556,37 +553,21 @@ function enforceGlyphFits(data) {
 /* ==== Editor functions ==== */
 
 // Convert a glyph from a pre-existing font into the current slot.
-function convertGlyphToCurrent(family, text, layout) {
+function convertGlyphToCurrent(renderer, text, layout) {
 	var bpp = Number(document.querySelector("#bpp").value);
-	var resolution = (1 << bpp) - 1;
-	
-	// Paint the font thingy.
-	convCtx.clearRect(0, 0, 200, 200);
-	convCtx.font         = `${layout.fontSize}px ${family}`;
-	convCtx.textBaseline = "alphabetic";
-	convCtx.fillStyle    = "black";
-	if (layout.clipped) {
-		convCtx.save();
-		convCtx.beginPath();
-		convCtx.rect(0, -gridDy, convCtx.canvas.width, layout.height);
-		convCtx.clip();
-	}
-	convCtx.fillText(text, -gridDx, layout.baseline - gridDy);
-	if (layout.clipped) convCtx.restore();
-	
-	// Get the dimensions.
-	glyphWidth = Math.ceil(convCtx.measureText(text).width);
+	var {advanceWidth, pixels} = renderer.render(text, layout, {
+		width: gridWidth,
+		height: gridHeight,
+		originX: -gridDx,
+		originY: -gridDy,
+		bpp,
+	});
+	glyphWidth = advanceWidth;
 	document.getElementById("glyph_width").value = glyphWidth;
-	
-	// Get the data into the GRID.
-	var arr = convCtx.getImageData(0, 0, gridWidth, gridHeight).data;
+
 	for (var y = 0; y < gridHeight; y++) {
 		for (var x = 0; x < gridWidth; x++) {
-			// We care about the alpha value of pixels.
-			var index = (y * gridWidth + x) * 4 + 3;
-			var value = arr[index] / 255;
-			value = Math.round(value * resolution) / resolution;
-			setCell(x, y, value);
+			setCell(x, y, pixels[y * gridWidth + x]);
 		}
 	}
 	showGlyphOutlines(undefined);
@@ -596,16 +577,16 @@ function convertGlyphToCurrent(family, text, layout) {
 
 // Start the process of converting the entire font's glyphs.
 var cancelConversion;
-function startFullConversion(family, metrics, onComplete) {
+function startFullConversion(renderer) {
 	if (cancelConversion) cancelConversion();
 	var codePoints = fontGlyphs;
-	var layout = getFontLayout(metrics);
+	var layout = GlyphRenderer.getLayout(renderer.metrics, glyphHeight, clipTop, clipBottom);
 	var progress = 0;
 	var timer;
 	cancelConversion = () => {
 		clearTimeout(timer);
 		cancelConversion = null;
-		if (onComplete) onComplete();
+		renderer.dispose();
 	};
 	var callback = () => {
 		if (progress >= codePoints.length) {
@@ -613,8 +594,13 @@ function startFullConversion(family, metrics, onComplete) {
 			return;
 		}
 		var point = codePoints[progress];
-		selectGlyph(point);
-		convertGlyphToCurrent(family, String.fromCodePoint(point), layout);
+		try {
+			selectGlyph(point);
+			convertGlyphToCurrent(renderer, String.fromCodePoint(point), layout);
+		} catch (err) {
+			cancelConversion();
+			throw err;
+		}
 		progress++;
 		timer = setTimeout(callback, 5);
 	};
@@ -735,42 +721,18 @@ function invertGlyph() {
 	redrawPreview(glyph);
 }
 
-// Find all the glyphs in the font using some magic.
 async function importOpenType(buffer) {
-	var parsedFont = opentype.parse(buffer);
-	var metrics = getFontMetrics(parsedFont);
-	var face = new FontFace("PaxImportedFont", buffer);
-	await face.load();
-	setFontGlyphs(parsedFont);
-	importedFontMetrics = metrics;
-	updateFontMetrics();
-	document.fonts.add(face);
-	startFullConversion(face.family, metrics, () => document.fonts.delete(face));
-}
-
-function getFontMetrics(font) {
-	var {head, hhea, os2} = font.tables;
-	var unitsPerEm = font.unitsPerEm;
-	// Reserve room for both the declared metrics and the font's outline bounds.
-	// Line gaps are extra spacing between lines.
-	var ascent = Math.max(head?.yMax || 0, hhea?.ascender || 0,
-		os2?.sTypoAscender || 0, os2?.usWinAscent || 0);
-	var descent = Math.max(-(head?.yMin || 0), -(hhea?.descender || 0),
-		-(os2?.sTypoDescender || 0), os2?.usWinDescent || 0);
-	return {ascent: ascent || unitsPerEm, descent, unitsPerEm};
-}
-
-function getFontLayout(metrics) {
-	var scale = (glyphHeight + clipTop + clipBottom) / (metrics.ascent + metrics.descent);
-	var ascent = metrics.ascent * scale;
-	return {
-		fontSize: metrics.unitsPerEm * scale,
-		ascent,
-		descent: metrics.descent * scale,
-		baseline: ascent - clipTop,
-		height: glyphHeight,
-		clipped: clipTop > 0 || clipBottom > 0,
-	};
+	var renderer = await GlyphRenderer.load(buffer);
+	try {
+		fontGlyphs = Array.from(renderer.codePoints);
+		updateRanges();
+		importedFontMetrics = renderer.metrics;
+		updateFontMetrics();
+		startFullConversion(renderer);
+	} catch (err) {
+		renderer.dispose();
+		throw err;
+	}
 }
 
 function updateFontMetrics() {
@@ -781,21 +743,9 @@ function updateFontMetrics() {
 		return;
 	}
 
-	var {fontSize, ascent, descent} = getFontLayout(importedFontMetrics);
+	var {fontSize, ascent, descent} = GlyphRenderer.getLayout(importedFontMetrics, glyphHeight, clipTop, clipBottom);
 	output.textContent = `Font size ${fontSize.toFixed(2)} px · ` +
 		`Ascent ${ascent.toFixed(2)} px · Descent ${descent.toFixed(2)} px`;
-}
-
-function setFontGlyphs(font) {
-	var out = [];
-	for (var i = 0; i < font.glyphs.length; i++) {
-		var unicode = font.glyphs.get(i).unicode;
-		if (unicode)
-			out = out.concat(unicode);
-	}
-	fontGlyphs = out.sort((a, b) => a - b);
-
-	updateRanges();
 }
 
 // Update the entire ranges table.
