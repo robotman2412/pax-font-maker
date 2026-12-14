@@ -26,8 +26,7 @@ const GlyphRenderer = (() => {
 		});
 	}
 
-	// Load an ArrayBuffer and register its font for the lifetime of the renderer.
-	async function load(buffer) {
+	function readFont(buffer) {
 		const font = opentype.parse(buffer);
 		const metrics = readMetrics(font);
 		const codePoints = [];
@@ -36,6 +35,12 @@ const GlyphRenderer = (() => {
 			if (unicode) codePoints.push(unicode);
 		}
 		codePoints.sort((a, b) => a - b);
+		return {metrics, codePoints: Object.freeze(codePoints)};
+	}
+
+	// Load an ArrayBuffer and register its font for the lifetime of the renderer.
+	async function load(buffer) {
+		const {metrics, codePoints} = readFont(buffer);
 
 		const canvas = document.createElement("canvas");
 		const context = canvas.getContext("2d");
@@ -89,8 +94,8 @@ const GlyphRenderer = (() => {
 			document.fonts.delete(face);
 		}
 
-		return Object.freeze({metrics, codePoints: Object.freeze(codePoints), render, dispose});
+		return Object.freeze({metrics, codePoints, render, dispose});
 	}
 
-	return Object.freeze({load, getLayout});
+	return Object.freeze({load, getLayout, readFont});
 })();

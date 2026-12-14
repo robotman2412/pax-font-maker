@@ -1,8 +1,8 @@
 
-var font        = "Source Code Pro";
-var fontUrl     =
-"https://robot.scheffers.net/s/font/saira/saira-v5-latin-regular.ttf";
-// "https://fonts.cdnfonts.com/s/12262/PermanentMarker.woff";
+var font        = "Saira";
+var defaultFontUrl = "https://cdn.jsdelivr.net/npm/@fontsource/saira@5.3.0/files/saira-latin-400-normal.woff";
+var previousDefaultFontUrl = "https://robot.scheffers.net/s/font/saira/saira-v5-latin-regular.ttf";
+var fontUrl = defaultFontUrl;
 var fontGlyphs;
 var fontRanges;
 var importedFontMetrics;
@@ -35,8 +35,16 @@ var storageKey  = null;
 
 function loaded() {
 	gridElem = document.getElementById("canvas");
+	var rendererElem = document.getElementById("renderer");
+	var hintingElem = document.getElementById("freetype_hinting");
+	rendererElem.onchange = () => {
+		hintingElem.disabled = rendererElem.value !== "freetype";
+	};
+	rendererElem.onchange();
 	
 	// Importing.
+	document.getElementById("font_name").value = font;
+	document.getElementById("font_url").value = fontUrl;
 	document.getElementById("font_name").onchange = (event) => {
 		font = event.target.value;
 		saveData();
@@ -46,14 +54,23 @@ function loaded() {
 		saveData();
 	};
 	document.getElementById("import").onclick = async () => {
+		var buffer;
 		try {
 			var response = await fetch(fontUrl);
 			if (!response.ok) {
 				throw new Error(`HTTP ${response.status}`);
 			}
-			await importOpenType(await response.arrayBuffer());
+			buffer = await response.arrayBuffer();
+		} catch (err) {
+			console.error("Could not download font from URL", err);
+			alert("Could not download the font. Check the URL and the server's cross-origin access settings, or use Import from File.");
+			return;
+		}
+		try {
+			await importOpenType(buffer);
 		} catch (err) {
 			console.error("Could not import font from URL", err);
+			alert(`Could not import the downloaded font. ${err.message}`);
 		}
 	};
 	var openTypeFileElem = document.getElementById("open_type_file");
@@ -722,7 +739,10 @@ function invertGlyph() {
 }
 
 async function importOpenType(buffer) {
-	var renderer = await GlyphRenderer.load(buffer);
+	var useFreeType = document.getElementById("renderer").value === "freetype";
+	var renderer = useFreeType
+		? await FreeTypeRenderer.load(buffer, {hinting: document.getElementById("freetype_hinting").value})
+		: await GlyphRenderer.load(buffer);
 	try {
 		fontGlyphs = Array.from(renderer.codePoints);
 		updateRanges();
@@ -982,7 +1002,7 @@ function importData(input, doBase64=false) {
 		importData = JSON.parse(input);
 	}
 	
-	fontUrl     = importData.url,
+	fontUrl     = importData.url === previousDefaultFontUrl ? defaultFontUrl : importData.url,
 	font        = importData.font,
 	saveName    = importData.name,
 	
@@ -999,7 +1019,7 @@ function importData(input, doBase64=false) {
 	gridHeight  = importData.gridHeight;
 	
 	document.getElementById("font_name").value       = importData.font;
-	document.getElementById("font_url").value        = importData.url;
+	document.getElementById("font_url").value        = fontUrl;
 	
 	document.getElementById("ruler_x").value         = -gridDx;
 	document.getElementById("ruler_y").value         = -gridDy;

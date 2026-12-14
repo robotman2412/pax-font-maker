@@ -5,6 +5,8 @@
 		<link rel="stylesheet" href="index.css">
 		<script src="opentype.min.js"></script>
 		<script src="glyph-renderer.js"></script>
+		<script src="vendor/freetype/freetype-bundle.js"></script>
+		<script src="freetype-renderer.js"></script>
 		<script src="index.js"></script>
 		<style id="grid_zoomer"></style>
 	</head>
@@ -40,6 +42,16 @@
 			<!-- Bitmap settings !-->
 			<input value="2" type="number" id="bpp">
 			<label for="bpp">Bits per pixel</label><br>
+			<label for="renderer">Font renderer</label>
+			<select id="renderer">
+				<option value="canvas">Canvas</option>
+				<option value="freetype">FreeType (hinted)</option>
+			</select><br>
+			<label for="freetype_hinting">FreeType hinting</label>
+			<select id="freetype_hinting" disabled>
+				<option value="native">Font default</option>
+				<option value="auto">Auto</option>
+			</select><br>
 			<input type="checkbox" id="show_advanced">
 			<label for="show_advanced">Show advanced options</label><br>
 			
