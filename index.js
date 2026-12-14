@@ -6,6 +6,9 @@ var fontUrl     =
 // "https://fonts.cdnfonts.com/s/12262/PermanentMarker.woff";
 var fontGlyphs;
 var fontRanges;
+var importedFontMetrics;
+var clipTop = 0;
+var clipBottom = 0;
 
 var gridElem;
 var gridScale   = 10;
@@ -133,8 +136,16 @@ function loaded() {
 	};
 	document.getElementById("glyph_height").oninput = (event) => {
 		glyphHeight = Number(event.target.value);
+		updateFontMetrics();
 		glyphChanged();
 		updateRanges();
+	};
+	var clipTopElem = document.getElementById("clip_top");
+	var clipBottomElem = document.getElementById("clip_bottom");
+	clipTopElem.oninput = clipBottomElem.oninput = () => {
+		clipTop = Math.max(0, Math.trunc(clipTopElem.valueAsNumber || 0));
+		clipBottom = Math.max(0, Math.trunc(clipBottomElem.valueAsNumber || 0));
+		updateFontMetrics();
 	};
 	document.getElementById("canvas_width").oninput = (event) => {
 		gridWidth = Number(event.target.value);
@@ -545,17 +556,23 @@ function enforceGlyphFits(data) {
 /* ==== Editor functions ==== */
 
 // Convert a glyph from a pre-existing font into the current slot.
-function convertGlyphToCurrent(family, text, metrics) {
+function convertGlyphToCurrent(family, text, layout) {
 	var bpp = Number(document.querySelector("#bpp").value);
 	var resolution = (1 << bpp) - 1;
-	var scale = glyphHeight / (metrics.ascent + metrics.descent);
 	
 	// Paint the font thingy.
 	convCtx.clearRect(0, 0, 200, 200);
-	convCtx.font         = `${metrics.unitsPerEm * scale}px ${family}`;
+	convCtx.font         = `${layout.fontSize}px ${family}`;
 	convCtx.textBaseline = "alphabetic";
 	convCtx.fillStyle    = "black";
-	convCtx.fillText(text, -gridDx, metrics.ascent * scale - gridDy);
+	if (layout.clipped) {
+		convCtx.save();
+		convCtx.beginPath();
+		convCtx.rect(0, -gridDy, convCtx.canvas.width, layout.height);
+		convCtx.clip();
+	}
+	convCtx.fillText(text, -gridDx, layout.baseline - gridDy);
+	if (layout.clipped) convCtx.restore();
 	
 	// Get the dimensions.
 	glyphWidth = Math.ceil(convCtx.measureText(text).width);
@@ -582,6 +599,7 @@ var cancelConversion;
 function startFullConversion(family, metrics, onComplete) {
 	if (cancelConversion) cancelConversion();
 	var codePoints = fontGlyphs;
+	var layout = getFontLayout(metrics);
 	var progress = 0;
 	var timer;
 	cancelConversion = () => {
@@ -596,7 +614,7 @@ function startFullConversion(family, metrics, onComplete) {
 		}
 		var point = codePoints[progress];
 		selectGlyph(point);
-		convertGlyphToCurrent(family, String.fromCodePoint(point), metrics);
+		convertGlyphToCurrent(family, String.fromCodePoint(point), layout);
 		progress++;
 		timer = setTimeout(callback, 5);
 	};
@@ -724,6 +742,8 @@ async function importOpenType(buffer) {
 	var face = new FontFace("PaxImportedFont", buffer);
 	await face.load();
 	setFontGlyphs(parsedFont);
+	importedFontMetrics = metrics;
+	updateFontMetrics();
 	document.fonts.add(face);
 	startFullConversion(face.family, metrics, () => document.fonts.delete(face));
 }
@@ -738,6 +758,32 @@ function getFontMetrics(font) {
 	var descent = Math.max(-(head?.yMin || 0), -(hhea?.descender || 0),
 		-(os2?.sTypoDescender || 0), os2?.usWinDescent || 0);
 	return {ascent: ascent || unitsPerEm, descent, unitsPerEm};
+}
+
+function getFontLayout(metrics) {
+	var scale = (glyphHeight + clipTop + clipBottom) / (metrics.ascent + metrics.descent);
+	var ascent = metrics.ascent * scale;
+	return {
+		fontSize: metrics.unitsPerEm * scale,
+		ascent,
+		descent: metrics.descent * scale,
+		baseline: ascent - clipTop,
+		height: glyphHeight,
+		clipped: clipTop > 0 || clipBottom > 0,
+	};
+}
+
+function updateFontMetrics() {
+	var output = document.getElementById("font_metrics");
+	output.hidden = !importedFontMetrics || !Number.isFinite(glyphHeight) || glyphHeight <= 0;
+	if (output.hidden) {
+		output.textContent = "";
+		return;
+	}
+
+	var {fontSize, ascent, descent} = getFontLayout(importedFontMetrics);
+	output.textContent = `Font size ${fontSize.toFixed(2)} px · ` +
+		`Ascent ${ascent.toFixed(2)} px · Descent ${descent.toFixed(2)} px`;
 }
 
 function setFontGlyphs(font) {
@@ -994,6 +1040,8 @@ function importData(input, doBase64=false) {
 	fontGlyphs  = importData.glyphList;
 	fontRanges  = importData.glyphRanges;
 	glyphHeight = importData.glyphHeight;
+	importedFontMetrics = undefined;
+	updateFontMetrics();
 	
 	gridDx      = importData.gridDx;
 	gridDy      = importData.gridDy;
@@ -1210,6 +1258,8 @@ function importFontFile(data) {
 	fontGlyphs  = [];
 	fontRanges  = [];
 	glyphHeight = default_sz;
+	importedFontMetrics = undefined;
+	updateFontMetrics();
 	
 	for (var i = 0; i < n_ranges; i++) {
 		// Range type (0: monospace, 1: variable pitch).

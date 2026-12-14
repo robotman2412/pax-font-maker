@@ -82,6 +82,14 @@
 					</td>
 				</tr>
 			</table>
+			<div>
+				<label for="clip_top">Clip top (px)</label>
+				<input id="clip_top" type="number" min="0" step="1" value="0">
+				<label for="clip_bottom">Clip bottom (px)</label>
+				<input id="clip_bottom" type="number" min="0" step="1" value="0">
+			</div>
+			<small>Applies on font import. Glyph height is measured after clipping.</small><br>
+			<output id="font_metrics" for="glyph_height clip_top clip_bottom" hidden></output>
 			
 			<hr>
 			<h3 class="advanced">Quick edits</h3>
