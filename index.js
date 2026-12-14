@@ -188,20 +188,20 @@ function loaded() {
 		}
 	}
 	document.getElementById("glyph_point").onchange = (event) => {
-		var str = event.target.value.trim();
-		if (str.toLowerCase().startsWith("u+") || str.toLowerCase().startsWith("0x")) {
-			str = str.substring(2);
-		}
-		var index = parseInt(str, 16);
-		if (!isNaN(index) && index > 0) selectGlyph(index);
+		var point = parseCodePoint(event.target.value);
+		if (point !== undefined) selectGlyph(point);
 	};
 	
 	// Delete glyph.
-	document.getElementById("delete_glyph").onclick = (event) => {
-		clearGrid();
-		deleteGlyph(glyph);
-		glyphChanged();
-		updateRanges();
+	document.getElementById("delete_glyph").onclick = () => deleteGlyph(glyph);
+	document.getElementById("delete_range").onclick = () => {
+		var start = parseCodePoint(document.getElementById("delete_range_start").value);
+		var end = parseCodePoint(document.getElementById("delete_range_end").value);
+		if (start === undefined || end === undefined || start > end) {
+			alert("Enter an inclusive range in ascending order, using hexadecimal code points from U+0000 through U+10FFFF.");
+			return;
+		}
+		deleteRange(start, end);
 	};
 	
 	// Clear the grid.
@@ -308,6 +308,10 @@ function loaded() {
 	
 	// Exporting options.
 	document.getElementById("export_c_h").onclick = () => {
+		if (!fontGlyphs?.length) {
+			alert("There are no glyphs to export");
+			return;
+		}
 		if (document.getElementById("export_mono").checked) {
 			if (!isMonospaceFont()) {
 				alert("Cannot export as monospace font");
@@ -327,6 +331,10 @@ function loaded() {
 		}
 	};
 	document.getElementById("export_file").onclick = () => {
+		if (!fontGlyphs?.length) {
+			alert("There are no glyphs to export");
+			return;
+		}
 		if (document.getElementById("export_mono").checked) {
 			if (!isMonospaceFont()) {
 				alert("Cannot export as monospace font");
@@ -596,23 +604,26 @@ function convertGlyphToCurrent(renderer, text, layout) {
 
 // Start the process of converting the entire font's glyphs.
 var cancelConversion;
+var pendingConversionGlyphs;
 function startFullConversion(renderer) {
 	if (cancelConversion) cancelConversion();
-	var codePoints = fontGlyphs;
+	pendingConversionGlyphs = new Set(fontGlyphs);
+	var codePoints = pendingConversionGlyphs.values();
 	var layout = GlyphRenderer.getLayout(renderer.metrics, glyphHeight, clipTop, clipBottom);
-	var progress = 0;
 	var timer;
 	cancelConversion = () => {
 		clearTimeout(timer);
 		cancelConversion = null;
+		pendingConversionGlyphs = undefined;
 		renderer.dispose();
 	};
 	var callback = () => {
-		if (progress >= codePoints.length) {
+		var next = codePoints.next();
+		if (next.done) {
 			cancelConversion();
 			return;
 		}
-		var point = codePoints[progress];
+		var point = next.value;
 		try {
 			selectGlyph(point);
 			convertGlyphToCurrent(renderer, String.fromCodePoint(point), layout);
@@ -620,7 +631,6 @@ function startFullConversion(renderer) {
 			cancelConversion();
 			throw err;
 		}
-		progress++;
 		timer = setTimeout(callback, 5);
 	};
 	timer = setTimeout(callback, 5);
@@ -665,6 +675,7 @@ function setCell(x, y, value) {
 function copyGlyph() {
 	// Get raw data.
 	var data = glyphs[glyph];
+	if (!data) return null;
 	var copy = {
 		glyph:   data.glyph,
 		visible: data.visible,
@@ -707,21 +718,27 @@ function pasteGlyph(data) {
 }
 
 // Delete a glyph by index.
-function deleteGlyph(glyph) {
-	let i = fontGlyphs.indexOf(glyph);
-	if (i < 0) return;
-	delete glyphs[glyph];
-	fontGlyphs.splice(i, 1);
+function deleteGlyph(codePoint) {
+	deleteRange(codePoint, codePoint);
 }
 
 // Delete a range of glyphs.
 function deleteRange(start, end) {
-	if (glyph >= start && glyph <= end) clearGrid();
-	for (var i = start; i <= end; i++) {
-		deleteGlyph(i);
+	fontGlyphs = (fontGlyphs || []).filter(point => {
+		if (point < start || point > end) return true;
+		pendingConversionGlyphs?.delete(point);
+		return false;
+	});
+	for (var key of Object.keys(glyphs)) {
+		var point = Number(key);
+		if (point >= start && point <= end) delete glyphs[key];
 	}
-	glyphChanged();
+	if (glyph >= start && glyph <= end) {
+		clearGrid();
+		showGlyphOutlines();
+	}
 	updateRanges();
+	saveData();
 }
 
 // Invert the current glyph's data.
@@ -794,7 +811,7 @@ function updateRanges() {
 		}
 		prev = fontGlyphs[i];
 	}
-	ranges = ranges.concat({start: start, end: prev});
+	if (fontGlyphs.length) ranges.push({start: start, end: prev});
 	fontRanges = ranges;
 	
 	// Generate some raw HTMLs.
@@ -862,8 +879,14 @@ function redrawPreview(glyph) {
 
 // Get a U+xxxxx representation of a number.
 function unicodeNumber(num) {
-	var str = Number(num).toString(16);
-	return "U+" + "0".repeat(5 - str.length) + str;
+	return "U+" + Number(num).toString(16).padStart(5, "0");
+}
+
+function parseCodePoint(value) {
+	var match = /^(?:u\+|0x)?([0-9a-f]{1,6})$/i.exec(value.trim());
+	if (!match) return;
+	var point = parseInt(match[1], 16);
+	if (point <= 0x10ffff) return point;
 }
 
 
@@ -872,7 +895,7 @@ function unicodeNumber(num) {
 
 // Select a glyph.
 function selectGlyph(codepoint) {
-	if (codepoint < 0) codepoint = 0;
+	codepoint = Math.max(0, Math.min(codepoint, 0x10ffff));
 	
 	var strGlyph = String.fromCodePoint(codepoint);
 	document.getElementById("glyph_text").value = strGlyph;
@@ -950,12 +973,16 @@ function glyphChanged() {
 			fontGlyphs = fontGlyphs.concat(glyph).sort((a, b) => a - b);
 			updateRanges();
 		}
-	} else {
+	} else if (fontGlyphs?.includes(glyph)) {
 		data = {
 			glyph:   glyph,
 			visible: false,
 			width:   glyphWidth,
 		}
+	} else {
+		delete glyphs[glyph];
+		saveData();
+		return;
 	}
 	
 	// Insert glyph data.
