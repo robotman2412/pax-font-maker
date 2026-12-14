@@ -1488,6 +1488,7 @@ function monoGlyphToBytes(width, height, bounds, data, bpp) {
 
 // Converts an integer array to a C constant.
 function intArrToC(type, name, data) {
+	if (!data.length) return `const ${type} ${name}[] = {0};\nconst size_t ${name}_len = 0;\n`;
 	var out = `const ${type} ${name}[] = {\n\t`;
 	for (index in data) {
 		out += `${String(data[index])}, `;
@@ -1514,10 +1515,31 @@ function objectToC(data, prototype, isConst=true) {
 	}
 }
 
+const cFontSourcePreamble = '#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <pax_types.h>\n\n// Raw data.\n';
+
+// A split export declares the font in the header and defines it in the source.
+function finishCFontExport(source, id, height, bpp, name, split) {
+	var header = "";
+	if (name) {
+		source += `\nconst pax_font_t ${id} = {\n` +
+			`\t.name         = ${JSON.stringify(name)},\n` +
+			`\t.n_ranges     = ${fontRanges.length},\n` +
+			`\t.ranges       = ${id}_ranges,\n` +
+			`\t.default_size = ${height},\n` +
+			`\t.recommend_aa = ${bpp > 1 ? "true" : "false"},\n` +
+			`};\n`;
+		header = `#pragma once\n\n#include <pax_types.h>\n\n` +
+			`#ifdef __cplusplus\nextern "C" {\n#endif\n\n` +
+			`extern const pax_font_t ${id};\n\n` +
+			`#ifdef __cplusplus\n}\n#endif\n`;
+	}
+	return split ? {c: source, h: header} : source;
+}
+
 // Exports the font as monospace, cropping anything outsize the box.
 function exportMonospaceSimple(id, width, height, bpp, name, split=true) {
 	console.log("Exporting monspace font '" + name + "' (" + id + "; " + width + "x" + height + "; " + bpp + "bpp)");
-	var raw = '#include <pax_fonts.h>\n// Raw data.\n';
+	var raw = cFontSourcePreamble;
 	
 	// Start with outputting some ranges.
 	for (var i = 0; i < fontRanges.length; i++) {
@@ -1550,36 +1572,12 @@ function exportMonospaceSimple(id, width, height, bpp, name, split=true) {
 	}
 	raw += `\n};\nconst size_t ${id}_ranges_len = sizeof(${id}_ranges) / sizeof(pax_font_range_t);\n`;
 	
-	// Create the font definition.
-	var header = '';
-	if (split && name) {
-		header += 
-			`// Generated file, edit at your own risk!\n`+
-			`#pragma once\n\n`+
-			`extern const pax_font_range_t ${id}_ranges[${fontRanges.length}];\n\n`;
-	}
-	if (name) {
-		header +=
-			`// Completed font.\n`+
-			`const pax_font_t ${id} = {\n`+
-			`	.name         = "${name}",\n`+
-			`	.n_ranges     = ${fontRanges.length},\n`+
-			`	.ranges       = ${id}_ranges,\n`+
-			`	.default_size = ${height},\n`+
-			`	.recommend_aa = ${bpp > 1 ? "true" : "false"},\n`+
-			`};\n\n`;
-	}
-	
-	if (split) {
-		return {c: raw, h: header};
-	} else {
-		return raw + header;
-	}
+	return finishCFontExport(raw, id, height, bpp, name, split);
 }
 
 // Exports the font as variable pitch.
 function exportVariable(id, height, bpp, name, split=true) {
-	var raw = '// Generated file, edit at your own risk!\n#include <pax_fonts.h>\n\n// Raw data.\n';
+	var raw = cFontSourcePreamble;
 	
 	// Start with outputting some ranges.
 	for (var i = 0; i < fontRanges.length; i++) {
@@ -1645,31 +1643,7 @@ function exportVariable(id, height, bpp, name, split=true) {
 	}
 	raw += `\n};\nconst size_t ${id}_ranges_len = ${fontRanges.length};\n\n`;
 	
-	// Create the font definition.
-	var header = '';
-	if (split && name) {
-		header += 
-			`// Generated file, edit at your own risk!\n`+
-			`#pragma once\n\n`+
-			`extern const pax_font_range_t ${id}_ranges[${fontRanges.length}];\n\n`;
-	}
-	if (name) {
-		header +=
-			`// Completed font.\n`+
-			`const pax_font_t ${id} = {\n`+
-			`	.name         = "${name}",\n`+
-			`	.n_ranges     = ${fontRanges.length},\n`+
-			`	.ranges       = ${id}_ranges,\n`+
-			`	.default_size = ${height},\n`+
-			`	.recommend_aa = ${bpp > 1 ? "true" : "false"},\n`+
-			`};\n\n`;
-	}
-	
-	if (split) {
-		return {c: raw, h: header};
-	} else {
-		return raw + header;
-	}
+	return finishCFontExport(raw, id, height, bpp, name, split);
 }
 
 // Converts the font's name to a C identifier.
