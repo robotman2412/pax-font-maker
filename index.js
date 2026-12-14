@@ -35,12 +35,13 @@ var storageKey  = null;
 
 function loaded() {
 	gridElem = document.getElementById("canvas");
-	var rendererElem = document.getElementById("renderer");
-	var hintingElem = document.getElementById("freetype_hinting");
-	rendererElem.onchange = () => {
-		hintingElem.disabled = rendererElem.value !== "freetype";
+	document.getElementById("renderer").onchange = () => {
+		updateHintingAvailability();
+		saveData();
 	};
-	rendererElem.onchange();
+	document.getElementById("freetype_hinting").onchange = saveData;
+	document.getElementById("bpp").onchange = saveData;
+	updateHintingAvailability();
 	
 	// Importing.
 	document.getElementById("font_name").value = font;
@@ -157,10 +158,11 @@ function loaded() {
 	var clipTopElem = document.getElementById("clip_top");
 	var clipBottomElem = document.getElementById("clip_bottom");
 	clipTopElem.oninput = clipBottomElem.oninput = () => {
-		clipTop = Math.max(0, Math.trunc(clipTopElem.valueAsNumber || 0));
-		clipBottom = Math.max(0, Math.trunc(clipBottomElem.valueAsNumber || 0));
+		clipTop = normalizeClip(clipTopElem.valueAsNumber);
+		clipBottom = normalizeClip(clipBottomElem.valueAsNumber);
 		updateFontMetrics();
 	};
+	clipTopElem.onchange = clipBottomElem.onchange = saveData;
 	document.getElementById("canvas_width").oninput = (event) => {
 		gridWidth = Number(event.target.value);
 		enforceGlyphFits(glyphs[glyph]);
@@ -768,6 +770,15 @@ function updateFontMetrics() {
 		`Ascent ${ascent.toFixed(2)} px · Descent ${descent.toFixed(2)} px`;
 }
 
+function updateHintingAvailability() {
+	document.getElementById("freetype_hinting").disabled =
+		document.getElementById("renderer").value !== "freetype";
+}
+
+function normalizeClip(value) {
+	return Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : 0;
+}
+
 // Update the entire ranges table.
 function updateRanges() {
 	if (!fontGlyphs) return;
@@ -975,6 +986,12 @@ function exportData(name="Unnamed", doBase64=false) {
 		glyphList:    fontGlyphs,
 		glyphRanges:  fontRanges,
 		glyphHeight:  glyphHeight,
+		bpp:          document.getElementById("bpp").valueAsNumber,
+		renderer:     document.getElementById("renderer").value,
+		hinting:      document.getElementById("freetype_hinting").value,
+		clipTop:      clipTop,
+		clipBottom:   clipBottom,
+		fontMetrics:  importedFontMetrics,
 		
 		gridDx:       gridDx,
 		gridDy:       gridDy,
@@ -1001,6 +1018,7 @@ function importData(input, doBase64=false) {
 	} else {
 		importData = JSON.parse(input);
 	}
+	if (cancelConversion) cancelConversion();
 	
 	fontUrl     = importData.url === previousDefaultFontUrl ? defaultFontUrl : importData.url,
 	font        = importData.font,
@@ -1010,7 +1028,18 @@ function importData(input, doBase64=false) {
 	fontGlyphs  = importData.glyphList;
 	fontRanges  = importData.glyphRanges;
 	glyphHeight = importData.glyphHeight;
-	importedFontMetrics = undefined;
+	clipTop = normalizeClip(importData.clipTop);
+	clipBottom = normalizeClip(importData.clipBottom);
+	var metrics = importData.fontMetrics;
+	importedFontMetrics = metrics && Number.isFinite(metrics.unitsPerEm) && metrics.unitsPerEm > 0 &&
+		Number.isFinite(metrics.ascent) && metrics.ascent > 0 &&
+		Number.isFinite(metrics.descent) && metrics.descent >= 0 ? metrics : undefined;
+	document.getElementById("bpp").value = importData.bpp ?? 2;
+	document.getElementById("renderer").value = importData.renderer === "freetype" ? "freetype" : "canvas";
+	document.getElementById("freetype_hinting").value = importData.hinting === "auto" ? "auto" : "native";
+	document.getElementById("clip_top").value = clipTop;
+	document.getElementById("clip_bottom").value = clipBottom;
+	updateHintingAvailability();
 	updateFontMetrics();
 	
 	gridDx      = importData.gridDx;
