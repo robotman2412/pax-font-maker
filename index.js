@@ -34,7 +34,7 @@ var storageKey  = null;
 function loaded() {
 	gridElem = document.getElementById("canvas");
 	convCtx = document.getElementById("converter").getContext("2d");
-	convCtx.textAlign = "top";
+	convCtx.textAlign = "left";
 	
 	// Importing.
 	document.getElementById("font_name").onchange = (event) => {
@@ -45,16 +45,30 @@ function loaded() {
 		fontUrl = event.target.value;
 		saveData();
 	};
-	document.getElementById("import").onclick = () => {
-		document.getElementById("font_importer").innerHTML =
-			`@font-face {
-				font-family: ${font};
-				src:         url(${JSON.stringify(fontUrl)});
-				font-weight: normal;
-			}`;
-		findGlyphs(fontUrl, () => {
-			startFullConversion();
-		});
+	document.getElementById("import").onclick = async () => {
+		try {
+			var response = await fetch(fontUrl);
+			if (!response.ok) {
+				throw new Error(`HTTP ${response.status}`);
+			}
+			await importOpenType(await response.arrayBuffer());
+		} catch (err) {
+			console.error("Could not import font from URL", err);
+		}
+	};
+	var openTypeFileElem = document.getElementById("open_type_file");
+	document.getElementById("import_open_type").onclick = () => openTypeFileElem.click();
+	openTypeFileElem.onchange = async () => {
+		var file = openTypeFileElem.files[0];
+		if (!file) return;
+		openTypeFileElem.value = "";
+
+		try {
+			await importOpenType(await file.arrayBuffer());
+		} catch (err) {
+			console.error("Could not import font file", err);
+			alert(`Could not import ${file.name}. ${err.message}`);
+		}
 	};
 	
 	// Visualisation settings.
@@ -531,16 +545,17 @@ function enforceGlyphFits(data) {
 /* ==== Editor functions ==== */
 
 // Convert a glyph from a pre-existing font into the current slot.
-function convertGlyphToCurrent(font, text, threshold=127) {
+function convertGlyphToCurrent(family, text, metrics) {
 	var bpp = Number(document.querySelector("#bpp").value);
 	var resolution = (1 << bpp) - 1;
+	var scale = glyphHeight / (metrics.ascent + metrics.descent);
 	
 	// Paint the font thingy.
 	convCtx.clearRect(0, 0, 200, 200);
-	convCtx.font         = `${glyphHeight}px ${font}`;
-	convCtx.textBaseline = "top";
+	convCtx.font         = `${metrics.unitsPerEm * scale}px ${family}`;
+	convCtx.textBaseline = "alphabetic";
 	convCtx.fillStyle    = "black";
-	convCtx.fillText(text, -gridDx, -gridDy);
+	convCtx.fillText(text, -gridDx, metrics.ascent * scale - gridDy);
 	
 	// Get the dimensions.
 	glyphWidth = Math.ceil(convCtx.measureText(text).width);
@@ -563,18 +578,29 @@ function convertGlyphToCurrent(font, text, threshold=127) {
 }
 
 // Start the process of converting the entire font's glyphs.
-var conversionProgress;
-function startFullConversion() {
-	conversionProgress = 0;
-	var callback = () => {
-		if (conversionProgress >= fontGlyphs.length) return;
-		var point = fontGlyphs[conversionProgress];
-		selectGlyph(point);
-		convertGlyphToCurrent(font, String.fromCodePoint(point));
-		conversionProgress ++;
-		setTimeout(callback, 5);
+var cancelConversion;
+function startFullConversion(family, metrics, onComplete) {
+	if (cancelConversion) cancelConversion();
+	var codePoints = fontGlyphs;
+	var progress = 0;
+	var timer;
+	cancelConversion = () => {
+		clearTimeout(timer);
+		cancelConversion = null;
+		if (onComplete) onComplete();
 	};
-	setTimeout(callback, 5);
+	var callback = () => {
+		if (progress >= codePoints.length) {
+			cancelConversion();
+			return;
+		}
+		var point = codePoints[progress];
+		selectGlyph(point);
+		convertGlyphToCurrent(family, String.fromCodePoint(point), metrics);
+		progress++;
+		timer = setTimeout(callback, 5);
+	};
+	timer = setTimeout(callback, 5);
 }
 
 // Paint a single pixel of the glyph.
@@ -692,24 +718,38 @@ function invertGlyph() {
 }
 
 // Find all the glyphs in the font using some magic.
-function findGlyphs(fontUrl, then=undefined) {
+async function importOpenType(buffer) {
+	var parsedFont = opentype.parse(buffer);
+	var metrics = getFontMetrics(parsedFont);
+	var face = new FontFace("PaxImportedFont", buffer);
+	await face.load();
+	setFontGlyphs(parsedFont);
+	document.fonts.add(face);
+	startFullConversion(face.family, metrics, () => document.fonts.delete(face));
+}
+
+function getFontMetrics(font) {
+	var {head, hhea, os2} = font.tables;
+	var unitsPerEm = font.unitsPerEm;
+	// Reserve room for both the declared metrics and the font's outline bounds.
+	// Line gaps are extra spacing between lines.
+	var ascent = Math.max(head?.yMax || 0, hhea?.ascender || 0,
+		os2?.sTypoAscender || 0, os2?.usWinAscent || 0);
+	var descent = Math.max(-(head?.yMin || 0), -(hhea?.descender || 0),
+		-(os2?.sTypoDescender || 0), os2?.usWinDescent || 0);
+	return {ascent: ascent || unitsPerEm, descent, unitsPerEm};
+}
+
+function setFontGlyphs(font) {
 	var out = [];
-	opentype.load(fontUrl, (err, font) => {
-		if (!font) return;
-		
-		// Do some simple data conversion.
-		for (var i = 0; i < font.glyphs.length; i++) {
-			var unicode = font.glyphs.glyphs[i].unicode;
-			if (unicode)
-				out = out.concat(unicode);
-		}
-		// Sort code points.
-		fontGlyphs = out.sort((a, b) => a - b);
-		
-		// Fart out some ranges HTML.
-		updateRanges();
-		if (then) then();
-	});
+	for (var i = 0; i < font.glyphs.length; i++) {
+		var unicode = font.glyphs.get(i).unicode;
+		if (unicode)
+			out = out.concat(unicode);
+	}
+	fontGlyphs = out.sort((a, b) => a - b);
+
+	updateRanges();
 }
 
 // Update the entire ranges table.
